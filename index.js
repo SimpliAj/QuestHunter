@@ -2503,7 +2503,20 @@ client.on('interactionCreate', async (interaction) => {
       if (ban) shareBans.set(targetId, { at: new Date().toISOString(), by: interaction.user.id });
       else shareBans.delete(targetId);
       saveShareBans();
-      return await interaction.reply({ content: ban ? `🚫 <@${targetId}> is now blocked from /share by ${interaction.user.tag}.` : `✅ <@${targetId}> may use /share again.`, allowedMentions: { parse: [] } });
+      // Update the alert itself: who did it and when, and only the button that undoes it
+      const ts = Math.floor(Date.now() / 1000);
+      const embed = interaction.message.embeds[0]?.toJSON?.() || {};
+      embed.fields = (embed.fields || []).filter(f => !f.name.startsWith('🔒 Status'));
+      embed.fields.push({ name: '🔒 Status', value: ban ? `🚫 Blocked from /share by <@${interaction.user.id}> · <t:${ts}:f>` : `✅ Unblocked by <@${interaction.user.id}> · <t:${ts}:f>`, inline: false });
+      embed.color = ban ? 0x992D22 : 0x2ECC71;
+      await interaction.update({
+        embeds: [embed],
+        components: [{ type: 1, components: [ban
+          ? { type: 2, style: 3, label: 'Unban', custom_id: `shareunban_${targetId}` }
+          : { type: 2, style: 4, label: 'Ban user from /share', custom_id: `shareban_${targetId}` }] }],
+        allowedMentions: { parse: [] },
+      });
+      return await interaction.followUp({ content: ban ? `🚫 <@${targetId}> is now blocked from /share.` : `✅ <@${targetId}> may use /share again.`, flags: 64, allowedMentions: { parse: [] } });
     }
     if (interaction.customId.startsWith('claim_code_')) {
       const questId = interaction.customId.split('_')[2];
