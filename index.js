@@ -756,11 +756,8 @@ async function registerSlashCommands() {
     },
     {
       name: 'promos',
-      description: 'Turn the occasional Top.gg vote and GameBuddy notes on or off',
-      options: [
-        { type: 1, name: 'server', description: "Notes in this server's quest channels (Manage Server)", options: [{ type: 5, name: 'enabled', description: 'Show the notes', required: true }] },
-        { type: 1, name: 'dms', description: 'Notes in your quest DMs', options: [{ type: 5, name: 'enabled', description: 'Show the notes', required: true }] },
-      ],
+      description: 'Turn the Top.gg vote and GameBuddy notes on or off (in a server: its channels, in DMs: yours)',
+      options: [{ type: 5, name: 'enabled', description: 'Show the notes', required: true }],
     },
     {
       name: 'adminpanel',
@@ -1576,7 +1573,7 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
             { name: '`/serverconfig`', value: 'View this server\'s current configuration', inline: false },
             { name: '`/stats`', value: 'View bot statistics (servers, quests tracked, etc.)', inline: false },
             { name: '`/dm-notifications`', value: 'Configure personal DM alerts for new quests', inline: false },
-            { name: '`/promos`', value: 'Turn the occasional Top.gg vote and GameBuddy notes on or off, for your DMs or this server', inline: false },
+            { name: '`/promos`', value: 'Turn the occasional Top.gg vote and GameBuddy notes on or off: in a server for its quest channels, in DMs with the bot for your DMs', inline: false },
             { name: '`/help`', value: 'Show this help menu', inline: false },
           ],
           footer: { text: 'Page 4/5 • QuestHunter', icon_url: 'https://i.imgur.com/yTgBkjM.png' },
@@ -1975,12 +1972,10 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
 
 
     if (interaction.commandName === 'promos') {
-      const where = interaction.options.getSubcommand();
+      // In a server it is the server's setting, in DMs with the bot the user's own.
+      const where = interaction.guildId ? 'server' : 'dms';
       const enabled = interaction.options.getBoolean('enabled');
       if (where === 'server') {
-        if (!interaction.guildId) {
-          return await interaction.reply({ content: '❌ Use `/promos server` inside a server.', flags: 64 });
-        }
         if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
           return await interaction.reply({ content: '❌ You need the Manage Server permission to change this.', flags: 64 });
         }
@@ -1993,8 +1988,9 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
       }
       saveData();
       const place = where === 'server' ? "this server's quest channels" : 'your quest DMs';
+      const dmHint = where === 'server' ? '\n-# For your own quest DMs, use `/promos` in your DMs with the bot.' : '';
       return await interaction.reply({
-        content: enabled ? `✅ The Top.gg vote and GameBuddy notes show up again in ${place}, now and then.` : `✅ No more Top.gg vote or GameBuddy notes in ${place}.`,
+        content: (enabled ? `✅ The Top.gg vote and GameBuddy notes show up again in ${place}, now and then.` : `✅ No more Top.gg vote or GameBuddy notes in ${place}.`) + dmHint,
         flags: 64,
       });
     }
