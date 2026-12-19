@@ -755,6 +755,14 @@ async function registerSlashCommands() {
       default_member_permissions: PermissionFlagsBits.ManageGuild.toString(),
     },
     {
+      name: 'promos',
+      description: 'Turn the occasional Top.gg vote and GameBuddy notes on or off',
+      options: [
+        { type: 1, name: 'server', description: "Notes in this server's quest channels (Manage Server)", options: [{ type: 5, name: 'enabled', description: 'Show the notes', required: true }] },
+        { type: 1, name: 'dms', description: 'Notes in your quest DMs', options: [{ type: 5, name: 'enabled', description: 'Show the notes', required: true }] },
+      ],
+    },
+    {
       name: 'adminpanel',
       description: 'Open the admin control panel (Bot Admin only)',
     },
@@ -1568,6 +1576,7 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
             { name: '`/serverconfig`', value: 'View this server\'s current configuration', inline: false },
             { name: '`/stats`', value: 'View bot statistics (servers, quests tracked, etc.)', inline: false },
             { name: '`/dm-notifications`', value: 'Configure personal DM alerts for new quests', inline: false },
+            { name: '`/promos`', value: 'Turn the occasional Top.gg vote and GameBuddy notes on or off, for your DMs or this server', inline: false },
             { name: '`/help`', value: 'Show this help menu', inline: false },
           ],
           footer: { text: 'Page 4/5 • QuestHunter', icon_url: 'https://i.imgur.com/yTgBkjM.png' },
@@ -1965,6 +1974,31 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
     }
 
 
+    if (interaction.commandName === 'promos') {
+      const where = interaction.options.getSubcommand();
+      const enabled = interaction.options.getBoolean('enabled');
+      if (where === 'server') {
+        if (!interaction.guildId) {
+          return await interaction.reply({ content: '❌ Use `/promos server` inside a server.', flags: 64 });
+        }
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) {
+          return await interaction.reply({ content: '❌ You need the Manage Server permission to change this.', flags: 64 });
+        }
+        if (!guildSettings.has(interaction.guildId)) guildSettings.set(interaction.guildId, {});
+        guildSettings.get(interaction.guildId).promos = enabled;
+      } else {
+        const prefs = userPreferences.get(interaction.user.id) || { dmNotifications: false, dmFilter: 'all', dmStyle: 'default' };
+        prefs.promos = enabled;
+        userPreferences.set(interaction.user.id, prefs);
+      }
+      saveData();
+      const place = where === 'server' ? "this server's quest channels" : 'your quest DMs';
+      return await interaction.reply({
+        content: enabled ? `✅ The Top.gg vote and GameBuddy notes show up again in ${place}, now and then.` : `✅ No more Top.gg vote or GameBuddy notes in ${place}.`,
+        flags: 64,
+      });
+    }
+
     if (interaction.commandName === 'dm-notifications-old') {
       // This is the old button-based handler - kept for backward compatibility with existing buttons
       // New users will use the command above instead
@@ -2038,6 +2072,53 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
 
 // Build the Discord message payload for a quest notification.
 // Returns { content, embeds } ready for channel.send().
+// Now and then QuestHunter shows a short note: the Top.gg vote and GameBuddy take turns.
+// Servers and users turn it off with /promos.
+const PROMO_VOTE = 'https://top.gg/bot/1474123878002462801/vote';
+const PROMO_GB_SITE = 'https://gamebuddy.simpliaj.xyz/';
+const PROMO_GB_INVITE = 'https://discord.com/oauth2/authorize?client_id=1582770011070529660&scope=bot+applications.commands&permissions=150528';
+const promoGap = () => Math.floor(Math.random() * 6) + 5; // every 5-10 notifications
+
+// holder: the user prefs or guild settings; counts notifications and says when the next note is due.
+function takePromo(holder) {
+  if (holder.promos === false) return null;
+  holder.promoCount = (holder.promoCount || 0) + 1;
+  if (!holder.nextPromoAt) holder.nextPromoAt = promoGap();
+  if (holder.promoCount < holder.nextPromoAt) return null;
+  holder.promoCount = 0;
+  holder.nextPromoAt = promoGap();
+  holder.lastPromo = holder.lastPromo === 'vote' ? 'gamebuddy' : 'vote';
+  return holder.lastPromo;
+}
+
+function buildPromoPayload(kind, style, where) {
+  const off = where === 'dm' ? 'Turn these notes off with `/promos dms`.' : 'Server admins can turn these notes off with `/promos server`.';
+  const vote = kind === 'vote';
+  const color = vote ? 0x5865F2 : 0x00F58F;
+  const title = vote ? '⭐ Enjoying QuestHunter?' : '🎮 Like free games?';
+  const body = vote
+    ? 'A vote on Top.gg helps other servers find it.'
+    : '**GameBuddy**, from the makers of QuestHunter, posts every free game on **Steam**, **Epic Games** and **GOG** to a channel in your server.';
+  const buttons = vote
+    ? [{ type: 2, style: 5, label: 'Vote on Top.gg', emoji: { name: '🗳️' }, url: PROMO_VOTE }]
+    : [{ type: 2, style: 5, label: 'Add GameBuddy', url: PROMO_GB_INVITE }, { type: 2, style: 5, label: 'Website', url: PROMO_GB_SITE }];
+  const none = { parse: [] };
+  if (style === 'components') {
+    return { flags: 32768, allowed_mentions: none, components: [{ type: 17, accent_color: color, components: [
+      { type: 10, content: `**${title}**\n${body}` },
+      { type: 1, components: buttons },
+      { type: 10, content: `-# ${off}` },
+    ] }] };
+  }
+  if (style === 'embed') {
+    return { allowed_mentions: none, embeds: [{ color, title, description: body, footer: { text: off.replace(/`/g, '') } }], components: [{ type: 1, components: buttons }] };
+  }
+  const text = vote
+    ? `⭐ Enjoying QuestHunter? Vote for us: <${PROMO_VOTE}>`
+    : `🎮 Like free games? GameBuddy, from the makers of QuestHunter, posts every free game on Steam, Epic Games and GOG to your server: <${PROMO_GB_SITE}>`;
+  return { allowed_mentions: none, content: `${text}\n-# ${off}` };
+}
+
 function buildQuestPayload(questData, style, pingContent = '') {
   const questLink = `https://discord.com/quests/${questData.id}`;
   const rel = formatRelative(questData.expiresAt);
@@ -2303,6 +2384,13 @@ async function notifyNewQuest(channelId, questData, guildId, questFilter = 'all'
 
     console.log(`  ✅ Sent to <#${channelId}> [${notificationStyle}]`);
 
+    const guildPromoHolder = guildId && guildSettings.get(guildId);
+    const guildPromo = guildPromoHolder && takePromo(guildPromoHolder);
+    if (guildPromo) {
+      await client.rest.post(Routes.channelMessages(channelId), { body: buildPromoPayload(guildPromo, notificationStyle, 'server') })
+        .catch((e) => console.log(`  ⚠️ Promo not sent to <#${channelId}>: ${e.message}`));
+    }
+
     // Track this quest — preserve allIds/guildMessages set before this call
     const existing = knownQuests.get(questData.id) || {};
     knownQuests.set(questData.id, {
@@ -2387,21 +2475,17 @@ async function sendDMNotifications(questData) {
         }
         sentCount++;
 
-        // Vote prompt every random 5-10 DMs
-        const dmCount = (prefs.dmCount || 0) + 1;
-        const nextVoteAt = prefs.nextVoteAt ?? (Math.floor(Math.random() * 6) + 5);
-        if (dmCount >= nextVoteAt) {
+        const promo = takePromo(prefs);
+        if (promo) {
           try {
-            if (dmStyle === 'embed') {
-              await user.send({ embeds: [{ color: 0x5865F2, description: '⭐ Enjoying QuestHunter? Help us grow!\n[🗳️ Vote on Top.gg](https://top.gg/bot/1474123878002462801/vote)' }] });
+            const promoPayload = buildPromoPayload(promo, dmStyle, 'dm');
+            if (dmStyle === 'components') {
+              const dmChannel = await user.createDM();
+              await client.rest.post(Routes.channelMessages(dmChannel.id), { body: promoPayload });
             } else {
-              await user.send(`⭐ Enjoying QuestHunter? Vote for us: <https://top.gg/bot/1474123878002462801/vote>`);
+              await user.send(promoPayload);
             }
           } catch (_) {}
-          prefs.dmCount = 0;
-          prefs.nextVoteAt = Math.floor(Math.random() * 6) + 5;
-        } else {
-          prefs.dmCount = dmCount;
         }
         userPreferences.set(userId, prefs);
       } catch (error) {
