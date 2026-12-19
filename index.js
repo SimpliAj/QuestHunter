@@ -756,11 +756,7 @@ async function registerSlashCommands() {
     },
     {
       name: 'promos',
-      description: 'Turn the Top.gg vote and GameBuddy notes on or off (in a server: its channels, in DMs: yours)',
-      options: [
-        { type: 5, name: 'enabled', description: 'Show the notes', required: true },
-        { type: 3, name: 'where', description: 'This server (needs Manage Server) or your DMs. Default: server for admins, else your DMs', choices: [{ name: 'This server', value: 'server' }, { name: 'My DMs', value: 'dms' }] },
-      ],
+      description: 'Turn the occasional Top.gg vote and GameBuddy notes on or off',
     },
     {
       name: 'adminpanel',
@@ -1576,7 +1572,7 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
             { name: '`/serverconfig`', value: 'View this server\'s current configuration', inline: false },
             { name: '`/stats`', value: 'View bot statistics (servers, quests tracked, etc.)', inline: false },
             { name: '`/dm-notifications`', value: 'Configure personal DM alerts for new quests', inline: false },
-            { name: '`/promos`', value: 'Turn the occasional Top.gg vote and GameBuddy notes on or off, for this server (Manage Server) or your own DMs', inline: false },
+            { name: '`/promos`', value: 'Turn the occasional Top.gg vote and GameBuddy notes on or off, for your DMs or (Administrators) this server', inline: false },
             { name: '`/help`', value: 'Show this help menu', inline: false },
           ],
           footer: { text: 'Page 4/5 • QuestHunter', icon_url: 'https://i.imgur.com/yTgBkjM.png' },
@@ -1975,31 +1971,7 @@ https://github.com/SimpliAj/QuestPhantom/blob/main/README.md
 
 
     if (interaction.commandName === 'promos') {
-      // Without a choice: in a server, admins change the server and everyone else their own DMs.
-      const isAdmin = !!interaction.guildId && !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-      const where = interaction.options.getString('where') || (isAdmin ? 'server' : 'dms');
-      const enabled = interaction.options.getBoolean('enabled');
-      if (where === 'server') {
-        if (!interaction.guildId) {
-          return await interaction.reply({ content: '❌ Use `/promos where:This server` inside the server.', flags: 64 });
-        }
-        if (!isAdmin) {
-          return await interaction.reply({ content: '❌ You need the Manage Server permission to change this for the server. Pick **My DMs** for your own DMs.', flags: 64 });
-        }
-        if (!guildSettings.has(interaction.guildId)) guildSettings.set(interaction.guildId, {});
-        guildSettings.get(interaction.guildId).promos = enabled;
-      } else {
-        const prefs = userPreferences.get(interaction.user.id) || { dmNotifications: false, dmFilter: 'all', dmStyle: 'default' };
-        prefs.promos = enabled;
-        userPreferences.set(interaction.user.id, prefs);
-      }
-      saveData();
-      const place = where === 'server' ? "this server's quest channels" : 'your quest DMs';
-      const dmHint = where === 'server' ? '\n-# For your own quest DMs, use `/promos where:My DMs`.' : '';
-      return await interaction.reply({
-        content: (enabled ? `✅ The Top.gg vote and GameBuddy notes show up again in ${place}, now and then.` : `✅ No more Top.gg vote or GameBuddy notes in ${place}.`) + dmHint,
-        flags: 64,
-      });
+      return await interaction.reply(buildPromoPanel(interaction));
     }
 
     if (interaction.commandName === 'dm-notifications-old') {
@@ -2118,6 +2090,26 @@ function buildPromoPayload(kind, style) {
     ? `⭐ Enjoying QuestHunter? Vote for us: <${PROMO_VOTE}>`
     : `<:GameBuddy:1583931909442895896> Like free games? GameBuddy, from the makers of QuestHunter, posts every free game on Steam, Epic Games and GOG to your server: <${PROMO_GB_SITE}>`;
   return { allowed_mentions: none, content: text };
+}
+
+// /promos panel, only visible to the user: one switch for their DMs, one for the server (Administrators only).
+function promoPanelIsAdmin(interaction) {
+  return !!interaction.guildId && !!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
+}
+
+function buildPromoPanel(interaction) {
+  const dmsOn = (userPreferences.get(interaction.user.id) || {}).promos !== false;
+  const admin = promoPanelIsAdmin(interaction);
+  const serverOn = admin && (guildSettings.get(interaction.guildId) || {}).promos !== false;
+  const sw = (id, label, on) => ({ type: 2, style: on ? 3 : 2, custom_id: id, label: `${label}: ${on ? 'On' : 'Off'}` });
+  const buttons = [sw('promos:dms', 'My DMs', dmsOn)];
+  if (admin) buttons.push(sw('promos:server', 'This server', serverOn));
+  const lines = [`**My DMs** ${dmsOn ? 'show' : "don't show"} the notes, now and then.`];
+  if (admin) lines.push(`**This server's** quest channels ${serverOn ? 'show' : "don't show"} the notes.`);
+  return { flags: 32768 | 64, components: [{ type: 17, accent_color: 0x5865F2, components: [
+    { type: 10, content: `**Top.gg vote and GameBuddy notes**\n${lines.join('\n')}` },
+    { type: 1, components: buttons },
+  ] }] };
 }
 
 function buildQuestPayload(questData, style, pingContent = '') {
@@ -2565,6 +2557,21 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
   
   try {
+    if (interaction.customId === 'promos:dms' || interaction.customId === 'promos:server') {
+      if (interaction.customId === 'promos:server') {
+        if (!promoPanelIsAdmin(interaction)) return await interaction.reply({ content: '❌ Only server Administrators can change this.', flags: 64 });
+        if (!guildSettings.has(interaction.guildId)) guildSettings.set(interaction.guildId, {});
+        const g = guildSettings.get(interaction.guildId);
+        g.promos = g.promos === false;
+      } else {
+        const prefs = userPreferences.get(interaction.user.id) || { dmNotifications: false, dmFilter: 'all', dmStyle: 'default' };
+        prefs.promos = prefs.promos === false;
+        userPreferences.set(interaction.user.id, prefs);
+      }
+      saveData();
+      return await interaction.update({ ...buildPromoPanel(interaction), flags: 32768 });
+    }
+
     if (interaction.customId.startsWith('shareban_') || interaction.customId.startsWith('shareunban_')) {
       if (interaction.channelId !== SHARE_ALERT_CHANNEL_ID || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageMessages)) {
         return await interaction.reply({ content: '❌ Moderators only.', flags: 64 });
