@@ -9,7 +9,8 @@ dotenv.config();
 
 const QUESTS_JSON_URL = 'https://raw.githubusercontent.com/aamiaa/discord-api-diff/refs/heads/main/quests.json';
 const QUESTS_API_URL = 'https://api.discordquest.com/api/quests';
-// 2026-11-11: aamiaa mirror + discordquest.com both froze on 2026-11-09; this community mirror keeps updating.
+// Third fallback. As of 2026-12-19 this mirror is the stale one (last start 2026-11-20) while
+// discordquest.com and aamiaa update again; the stale-source alert below reports which feed lags.
 const QUESTS_JSON_URL_2 = 'https://raw.githubusercontent.com/lucifer-reborn/All-Discord-Quests/main/quests.json';
 // 2026-10-19, user-reported (no new quests posted since Oct 16): 'localhost' resolves to
 // ::1 first on this box, but index.js's webhook server only binds 127.0.0.1 -- every POST
@@ -482,7 +483,7 @@ function newestStartsAt(entries) {
   return newest;
 }
 
-async function fetchFromSource(url, label) {
+async function fetchFromSource(url, label, { quiet = false } = {}) {
   try {
     const response = await axios.get(url, { timeout: 15000 });
     const data = response.data;
@@ -493,6 +494,7 @@ async function fetchFromSource(url, label) {
     const usable = data.filter(e => getQuestConfig(e) !== null).length;
     const newest = newestStartsAt(data);
     const ageDays = newest ? (Date.now() - new Date(newest).getTime()) / 86400000 : null;
+    if (quiet) return data;
     console.log(`📦 [${label}] ${data.length} quests loaded (${usable} parseable, newest start ${newest || 'n/a'}${ageDays === null ? '' : `, ${ageDays.toFixed(1)}d ago`})`);
 
     if (data.length > 0 && usable === 0) {
@@ -513,30 +515,35 @@ async function fetchFromSource(url, label) {
   }
 }
 
+// Fetches every source and merges them by quest id: discordquest.com wins, the GitHub mirrors
+// fill gaps. Also used by index.js (quiet: no logs/alerts, the scraper process already reports).
+async function fetchMergedQuests({ quiet = false } = {}) {
+  const [apiQuests, githubQuests1, githubQuests2] = await Promise.all([
+    fetchFromSource(QUESTS_API_URL, 'discordquest.com', { quiet }),
+    fetchFromSource(QUESTS_JSON_URL, 'github', { quiet }),
+    fetchFromSource(QUESTS_JSON_URL_2, 'github-lucifer', { quiet }),
+  ]);
+  const githubQuests = [...githubQuests1, ...githubQuests2];
+
+  const seen = new Map();
+  for (const q of apiQuests) {
+    if (q.id) seen.set(String(q.id), q);
+  }
+  for (const q of githubQuests) {
+    if (q.id && !seen.has(String(q.id))) seen.set(String(q.id), q);
+  }
+  // Third-party feeds are untrusted: ids feed file paths (gif cache), so only real Discord snowflakes pass.
+  const allQuests = [...seen.values()].filter(q => /^\d{17,20}$/.test(String(q.id)));
+  return { allQuests, apiQuests, githubQuests };
+}
+
 async function fetchQuests() {
   console.log('🔍 Fetching quests from all sources...');
   try {
-    // Fetch from both sources in parallel
-    const [apiQuests, githubQuests1, githubQuests2] = await Promise.all([
-      fetchFromSource(QUESTS_API_URL, 'discordquest.com'),
-      fetchFromSource(QUESTS_JSON_URL, 'github'),
-      fetchFromSource(QUESTS_JSON_URL_2, 'github-lucifer'),
-    ]);
-    const githubQuests = [...githubQuests1, ...githubQuests2];
-
-    // Merge: API entries take priority, GitHub fills gaps
-    const seen = new Map();
-    for (const q of apiQuests) {
-      if (q.id) seen.set(String(q.id), q);
-    }
-    for (const q of githubQuests) {
-      if (q.id && !seen.has(String(q.id))) seen.set(String(q.id), q);
-    }
-    // Third-party feeds are untrusted: ids feed file paths (gif cache), so only real Discord snowflakes pass.
-    const allQuests = [...seen.values()].filter(q => /^\d{17,20}$/.test(String(q.id)));
+    const { allQuests, apiQuests, githubQuests } = await fetchMergedQuests();
 
     if (allQuests.length === 0) {
-      throw new Error('Both sources returned no data');
+      throw new Error('All sources returned no data');
     }
 
     console.log(`📊 ${allQuests.length} total unique quests (${apiQuests.length} from API, ${githubQuests.length} from GitHub)`);
@@ -598,7 +605,7 @@ async function fetchQuests() {
 async function start() {
   console.log('🚀 Discord Quest Scraper Started (dual-source mode)');
   console.log(`🔗 Primary: ${QUESTS_API_URL}`);
-  console.log(`🔗 Fallback: ${QUESTS_JSON_URL}`);
+  console.log(`🔗 Fallbacks: ${QUESTS_JSON_URL}, ${QUESTS_JSON_URL_2}`);
   console.log(`🔗 Bot webhook: ${WEBHOOK_URL}`);
   console.log(`⏱️  Scanning every ${SCAN_INTERVAL / 1000}s`);
   console.log('---');
@@ -623,9 +630,14 @@ async function start() {
   setInterval(fetchQuests, SCAN_INTERVAL);
 }
 
-process.on('SIGINT', () => {
-  console.log('\n🛑 Shutting down...');
-  process.exit(0);
-});
+module.exports = { fetchMergedQuests, getQuestConfig };
 
-start();
+// index.js requires this file for fetchMergedQuests; only run the scraper when started directly.
+if (require.main === module) {
+  process.on('SIGINT', () => {
+    console.log('\n🛑 Shutting down...');
+    process.exit(0);
+  });
+
+  start();
+}

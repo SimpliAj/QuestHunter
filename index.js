@@ -3,6 +3,7 @@ const { REST, Options } = require('discord.js');
 const { Routes } = require('discord.js');
 const dotenv = require('dotenv');
 const axios = require('axios');
+const { fetchMergedQuests, getQuestConfig } = require('./questScraper');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -487,16 +488,10 @@ async function fixMissingImages() {
   // Fetch all quest configs from API sources to get asset info
   let configMap = new Map();
   try {
-    const [apiResp, ghResp] = await Promise.allSettled([
-      axios.get('https://api.discordquest.com/api/quests', { timeout: 15000 }),
-      axios.get('https://raw.githubusercontent.com/aamiaa/discord-api-diff/refs/heads/main/quests.json', { timeout: 15000 }),
-    ]);
-    for (const res of [apiResp, ghResp]) {
-      if (res.status === 'fulfilled' && Array.isArray(res.value.data)) {
-        for (const q of res.value.data) {
-          if (q.id && !configMap.has(String(q.id))) configMap.set(String(q.id), q.config);
-        }
-      }
+    const { allQuests } = await fetchMergedQuests({ quiet: true });
+    for (const q of allQuests) {
+      const cfg = getQuestConfig(q);
+      if (cfg) configMap.set(String(q.id), cfg);
     }
     console.log(`🔮 fixMissingImages: loaded ${configMap.size} quest configs from API`);
   } catch (e) {
@@ -785,15 +780,6 @@ function startQuestScanner() {
   // Periodic scanning
   scanInterval = setInterval(scanForQuests, SCAN_INTERVAL);
 }
-
-async function scanForQuests() {
-  try {
-    console.log('🔍 Scanning for new quests...');
-  } catch (error) {
-    console.error('❌ Error scanning for quests:', error);
-  }
-}
-
 
 async function scanForQuests() {
   try {
@@ -2861,15 +2847,15 @@ client.on('interactionCreate', async (interaction) => {
       if (interaction.user.id !== ADMIN_USER_ID) return interaction.reply({ content: '❌ Admin only.', flags: 64 });
       await interaction.deferReply({ flags: 64 });
       try {
-        const QUESTS_JSON_URL = 'https://raw.githubusercontent.com/aamiaa/discord-api-diff/refs/heads/main/quests.json';
-        const response = await axios.get(QUESTS_JSON_URL, { timeout: 15000 });
+        const { allQuests } = await fetchMergedQuests({ quiet: true });
         const now = new Date();
         const maxExpiry = new Date(now.getTime() + 180 * 24 * 60 * 60 * 1000);
-        const activeRaw = response.data.filter(e => {
-          if (!e.config?.starts_at || !e.config?.expires_at) return false;
-          const start = new Date(e.config.starts_at);
-          const expire = new Date(e.config.expires_at);
-          const name = e.config?.messages?.quest_name || '';
+        const activeRaw = allQuests.filter(e => {
+          const cfg = getQuestConfig(e);
+          if (!cfg?.starts_at || !cfg?.expires_at) return false;
+          const start = new Date(cfg.starts_at);
+          const expire = new Date(cfg.expires_at);
+          const name = cfg.messages?.quest_name || '';
           if (/^\[TEST\]/i.test(name)) return false;
           return start <= now && expire > now && expire <= maxExpiry;
         });
@@ -2883,7 +2869,7 @@ client.on('interactionCreate', async (interaction) => {
             { name: '🆕 New (not yet tracked)', value: `${newIds.length}`, inline: true },
           ],
           description: newIds.length > 0
-            ? newIds.slice(0, 5).map(e => `• ${e.config?.messages?.quest_name || e.id}`).join('\n')
+            ? newIds.slice(0, 5).map(e => `• ${getQuestConfig(e)?.messages?.quest_name || e.id}`).join('\n')
             : 'No new quests found.',
           footer: { text: 'QuestHunter Admin — Scan only, no notifications sent', icon_url: 'https://i.imgur.com/yTgBkjM.png' },
           timestamp: new Date().toISOString(),
@@ -3018,33 +3004,23 @@ client.on('interactionCreate', async (interaction) => {
         COMPLETE_ACHIEVEMENT: 'Achievement', PLAY_ACTIVITY: 'Activity', ACHIEVEMENT_IN_ACTIVITY: 'Achievement (Activity)',
       };
 
-      // Fetch both sources
-      const [apiResp, ghResp] = await Promise.allSettled([
-        axios.get('https://api.discordquest.com/api/quests', { timeout: 15000 }),
-        axios.get('https://raw.githubusercontent.com/aamiaa/discord-api-diff/refs/heads/main/quests.json', { timeout: 15000 }),
-      ]);
-      const seen = new Map();
-      for (const res of [apiResp, ghResp]) {
-        if (res.status === 'fulfilled' && Array.isArray(res.value.data)) {
-          for (const q of res.value.data) { if (q.id && !seen.has(String(q.id))) seen.set(String(q.id), q); }
-        }
-      }
+      const { allQuests } = await fetchMergedQuests({ quiet: true });
       const now = new Date();
       const maxExpiry = new Date(now.getTime() + 180 * 24 * 60 * 60 * 1000);
-      const pool = [...seen.values()]
+      const pool = allQuests
         .filter(e => {
-          const cfg = e.config;
+          const cfg = getQuestConfig(e);
           if (!cfg?.starts_at || !cfg?.expires_at) return false;
           const s = new Date(cfg.starts_at), x = new Date(cfg.expires_at);
           return s <= now && x > now && x <= maxExpiry && !/^\[TEST\]/i.test(cfg.messages?.quest_name || '');
         })
-        .sort((a, b) => new Date(b.config.starts_at) - new Date(a.config.starts_at))
+        .sort((a, b) => new Date(getQuestConfig(b).starts_at) - new Date(getQuestConfig(a).starts_at))
         .slice(0, count);
 
       if (!pool.length) return interaction.editReply({ content: '❌ No active quests found.' });
 
       const embeds = pool.map(e => {
-        const cfg = e.config;
+        const cfg = getQuestConfig(e);
         const qid = String(e.id);
         const rewards = cfg.rewards_config?.rewards || cfg.rewards || [];
         const r = rewards[0];
