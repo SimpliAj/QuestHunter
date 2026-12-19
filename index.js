@@ -2091,11 +2091,10 @@ function takePromo(holder) {
   return holder.lastPromo;
 }
 
-function buildPromoPayload(kind, style, where) {
-  const off = where === 'dm' ? 'Turn these notes off with `/promos dms`.' : 'Server admins can turn these notes off with `/promos server`.';
+function buildPromoPayload(kind, style) {
   const vote = kind === 'vote';
   const color = vote ? 0x5865F2 : 0x00F58F;
-  const title = vote ? '⭐ Enjoying QuestHunter?' : '🎮 Like free games?';
+  const title = vote ? '⭐ Enjoying QuestHunter?' : '<:GameBuddy:1583931909442895896> Like free games?';
   const body = vote
     ? 'A vote on Top.gg helps other servers find it.'
     : '**GameBuddy**, from the makers of QuestHunter, posts every free game on **Steam**, **Epic Games** and **GOG** to a channel in your server.';
@@ -2107,16 +2106,15 @@ function buildPromoPayload(kind, style, where) {
     return { flags: 32768, allowed_mentions: none, components: [{ type: 17, accent_color: color, components: [
       { type: 10, content: `**${title}**\n${body}` },
       { type: 1, components: buttons },
-      { type: 10, content: `-# ${off}` },
     ] }] };
   }
   if (style === 'embed') {
-    return { allowed_mentions: none, embeds: [{ color, title, description: body, footer: { text: off.replace(/`/g, '') } }], components: [{ type: 1, components: buttons }] };
+    return { allowed_mentions: none, embeds: [{ color, description: `**${title}**\n${body}` }], components: [{ type: 1, components: buttons }] };
   }
   const text = vote
     ? `⭐ Enjoying QuestHunter? Vote for us: <${PROMO_VOTE}>`
-    : `🎮 Like free games? GameBuddy, from the makers of QuestHunter, posts every free game on Steam, Epic Games and GOG to your server: <${PROMO_GB_SITE}>`;
-  return { allowed_mentions: none, content: `${text}\n-# ${off}` };
+    : `<:GameBuddy:1583931909442895896> Like free games? GameBuddy, from the makers of QuestHunter, posts every free game on Steam, Epic Games and GOG to your server: <${PROMO_GB_SITE}>`;
+  return { allowed_mentions: none, content: text };
 }
 
 function buildQuestPayload(questData, style, pingContent = '') {
@@ -2387,7 +2385,7 @@ async function notifyNewQuest(channelId, questData, guildId, questFilter = 'all'
     const guildPromoHolder = guildId && guildSettings.get(guildId);
     const guildPromo = guildPromoHolder && takePromo(guildPromoHolder);
     if (guildPromo) {
-      await client.rest.post(Routes.channelMessages(channelId), { body: buildPromoPayload(guildPromo, notificationStyle, 'server') })
+      await client.rest.post(Routes.channelMessages(channelId), { body: buildPromoPayload(guildPromo, notificationStyle) })
         .catch((e) => console.log(`  ⚠️ Promo not sent to <#${channelId}>: ${e.message}`));
     }
 
@@ -2478,7 +2476,7 @@ async function sendDMNotifications(questData) {
         const promo = takePromo(prefs);
         if (promo) {
           try {
-            const promoPayload = buildPromoPayload(promo, dmStyle, 'dm');
+            const promoPayload = buildPromoPayload(promo, dmStyle);
             if (dmStyle === 'components') {
               const dmChannel = await user.createDM();
               await client.rest.post(Routes.channelMessages(dmChannel.id), { body: promoPayload });
